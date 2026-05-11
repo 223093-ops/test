@@ -1,0 +1,633 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>ブロックブラスト風ゲーム</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;700;900&display=swap');
+
+        body {
+            font-family: 'Noto Sans JP', sans-serif;
+            touch-action: none; /* スクロールやピンチズームを無効化（ゲーム操作のため） */
+            background-color: #1a202c;
+            color: white;
+            overflow: hidden;
+        }
+
+        /* グリッドセルの基本スタイル */
+        .grid-cell {
+            background-color: #2d3748;
+            border-radius: 4px;
+            box-shadow: inset 0 0 10px rgba(0,0,0,0.2);
+            transition: background-color 0.1s;
+            position: relative;
+        }
+
+        /* 配置されたブロックのスタイル */
+        .block-filled {
+            box-shadow: inset 0px 4px 6px rgba(255,255,255,0.3), inset 0px -4px 6px rgba(0,0,0,0.3), 0 2px 4px rgba(0,0,0,0.5);
+            border: 1px solid rgba(255,255,255,0.1);
+            border-radius: 4px;
+        }
+
+        /* 配置プレビュー時のハイライト */
+        .highlight {
+            background-color: rgba(255, 255, 255, 0.3) !important;
+            border: 2px solid rgba(255, 255, 255, 0.8);
+        }
+
+        /* 配置不可プレビュー時のハイライト */
+        .highlight-invalid {
+            background-color: rgba(255, 0, 0, 0.3) !important;
+        }
+
+        /* ドラッグ中の浮かび上がるブロックのスタイル */
+        .drag-ghost {
+            position: fixed;
+            pointer-events: none;
+            z-index: 1000;
+            transform: scale(1.1);
+            filter: drop-shadow(0 10px 15px rgba(0,0,0,0.5));
+        }
+
+        /* ブロックを消す時のアニメーション */
+        @keyframes clearAnimation {
+            0% { transform: scale(1); opacity: 1; filter: brightness(1); }
+            50% { transform: scale(1.2); opacity: 0.8; filter: brightness(2); }
+            100% { transform: scale(0); opacity: 0; }
+        }
+
+        .clearing {
+            animation: clearAnimation 0.3s forwards ease-in-out;
+            z-index: 10;
+        }
+
+        /* スコアポップアップのアニメーション */
+        @keyframes scorePopup {
+            0% { opacity: 1; transform: translateY(0) scale(1); }
+            100% { opacity: 0; transform: translateY(-30px) scale(1.5); }
+        }
+
+        .score-popup {
+            position: absolute;
+            color: #fbbf24;
+            font-weight: 900;
+            font-size: 1.5rem;
+            text-shadow: 0 2px 4px rgba(0,0,0,0.8);
+            pointer-events: none;
+            animation: scorePopup 0.8s forwards ease-out;
+            z-index: 50;
+        }
+    </style>
+</head>
+<body class="flex flex-col items-center justify-between h-screen pb-8">
+
+    <!-- ヘッダー（スコア表示） -->
+    <header class="w-full max-w-md p-4 flex justify-between items-center mt-4">
+        <div class="text-2xl font-black tracking-wider text-transparent bg-clip-text bg-gradient-to-r from-blue-400 to-purple-500">
+            BLOCK<br>BLAST
+        </div>
+        <div class="bg-gray-800 rounded-xl p-3 px-6 shadow-lg border border-gray-700 text-center">
+            <div class="text-xs text-gray-400 font-bold mb-1">SCORE</div>
+            <div id="score" class="text-3xl font-black text-white">0</div>
+        </div>
+    </header>
+
+    <!-- メインボード（8x8グリッド） -->
+    <main class="w-full max-w-md p-4 relative">
+        <div id="game-board" class="grid grid-cols-8 gap-1 w-full aspect-square bg-gray-900 p-1.5 rounded-xl shadow-2xl relative">
+            <!-- JavaScriptでセルが生成されます -->
+        </div>
+        <div id="popups-container"></div>
+    </main>
+
+    <!-- ブロックトレイ（下部の選択肢） -->
+    <footer class="w-full max-w-md h-32 md:h-40 flex justify-center items-center gap-4 px-4 pb-4">
+        <div class="tray-slot w-1/3 h-full flex justify-center items-center relative" id="tray-0"></div>
+        <div class="tray-slot w-1/3 h-full flex justify-center items-center relative" id="tray-1"></div>
+        <div class="tray-slot w-1/3 h-full flex justify-center items-center relative" id="tray-2"></div>
+    </footer>
+
+    <!-- ゲームオーバー画面 -->
+    <div id="game-over-screen" class="fixed inset-0 bg-black bg-opacity-80 flex flex-col justify-center items-center hidden z-50 backdrop-blur-sm">
+        <h1 class="text-5xl font-black text-white mb-2">GAME OVER</h1>
+        <p class="text-xl text-gray-300 mb-8">最終スコア: <span id="final-score" class="text-yellow-400 font-bold">0</span></p>
+        <button id="restart-btn" class="bg-gradient-to-r from-blue-500 to-purple-600 hover:from-blue-600 hover:to-purple-700 text-white font-bold py-4 px-10 rounded-full text-xl shadow-lg transition-transform transform hover:scale-105 active:scale-95">
+            もう一度プレイ
+        </button>
+    </div>
+
+    <script>
+        // --- 設定と状態 ---
+        const BOARD_SIZE = 8;
+        let board = Array(BOARD_SIZE).fill().map(() => Array(BOARD_SIZE).fill(null));
+        let score = 0;
+        let trayShapes = [null, null, null]; // トレイの3つのブロック
+        let isGameOver = false;
+
+        // 色の定義（Tailwindのクラスを使用）
+        const COLORS = [
+            'bg-red-500', 'bg-blue-500', 'bg-green-500', 'bg-yellow-400',
+            'bg-purple-500', 'bg-pink-500', 'bg-teal-400', 'bg-orange-500'
+        ];
+
+        // ブロックの形状定義 (1: ブロックあり, 0: なし)
+        const SHAPES_DATA = [
+            // 1x1
+            [[1]],
+            // 2x1, 1x2
+            [[1, 1]], [[1], [1]],
+            // 3x1, 1x3
+            [[1, 1, 1]], [[1], [1], [1]],
+            // 4x1, 1x4
+            [[1, 1, 1, 1]], [[1], [1], [1], [1]],
+            // 5x1, 1x5
+            [[1, 1, 1, 1, 1]], [[1], [1], [1], [1], [1]],
+            // 2x2
+            [[1, 1], [1, 1]],
+            // 3x3
+            [[1, 1, 1], [1, 1, 1], [1, 1, 1]],
+            // L字 (小)
+            [[1, 1], [1, 0]], [[1, 1], [0, 1]], [[1, 0], [1, 1]], [[0, 1], [1, 1]],
+            // L字 (大)
+            [[1, 1, 1], [1, 0, 0], [1, 0, 0]], [[1, 1, 1], [0, 0, 1], [0, 0, 1]],
+            [[1, 0, 0], [1, 0, 0], [1, 1, 1]], [[0, 0, 1], [0, 0, 1], [1, 1, 1]],
+            // T字
+            [[1, 1, 1], [0, 1, 0]], [[0, 1, 0], [1, 1, 1]], 
+            [[1, 0], [1, 1], [1, 0]], [[0, 1], [1, 1], [0, 1]]
+        ];
+
+        // --- DOM要素 ---
+        const boardEl = document.getElementById('game-board');
+        const scoreEl = document.getElementById('score');
+        const popupsContainer = document.getElementById('popups-container');
+        const gameOverScreen = document.getElementById('game-over-screen');
+        const finalScoreEl = document.getElementById('final-score');
+        const restartBtn = document.getElementById('restart-btn');
+
+        // セルのDOM参照を保持
+        let cellEls = [];
+
+        // --- ドラッグ関連の状態 ---
+        let draggedShapeIndex = -1;
+        let dragGhostEl = null;
+        let cellRects = []; // ドラッグ中の衝突判定用キャッシュ
+        let boardRect = null;
+        let cellSize = 0;
+        // マウス/指とブロックの左上とのオフセット
+        let dragOffsetX = 0;
+        let dragOffsetY = 0;
+        // 現在プレビュー中の位置
+        let previewRow = -1;
+        let previewCol = -1;
+        let previewValid = false;
+
+        // --- 初期化 ---
+        function init() {
+            board = Array(BOARD_SIZE).fill().map(() => Array(BOARD_SIZE).fill(null));
+            score = 0;
+            updateScore(0);
+            isGameOver = false;
+            gameOverScreen.classList.add('hidden');
+            
+            initBoardUI();
+            generateNewShapes();
+        }
+
+        function initBoardUI() {
+            boardEl.innerHTML = '';
+            cellEls = [];
+            for (let r = 0; r < BOARD_SIZE; r++) {
+                cellEls[r] = [];
+                for (let c = 0; c < BOARD_SIZE; c++) {
+                    const cell = document.createElement('div');
+                    cell.className = 'grid-cell w-full h-full';
+                    cell.dataset.row = r;
+                    cell.dataset.col = c;
+                    boardEl.appendChild(cell);
+                    cellEls[r][c] = cell;
+                }
+            }
+        }
+
+        // --- ブロック生成 ---
+        function getRandomShape() {
+            const matrix = SHAPES_DATA[Math.floor(Math.random() * SHAPES_DATA.length)];
+            const color = COLORS[Math.floor(Math.random() * COLORS.length)];
+            return { matrix, color };
+        }
+
+        function generateNewShapes() {
+            for (let i = 0; i < 3; i++) {
+                trayShapes[i] = getRandomShape();
+            }
+            renderTray();
+            checkGameOver(); // 新しいブロックが置けるかチェック
+        }
+
+        // トレイの描画
+        function renderTray() {
+            for (let i = 0; i < 3; i++) {
+                const container = document.getElementById(`tray-${i}`);
+                container.innerHTML = '';
+                
+                const shape = trayShapes[i];
+                if (!shape) continue;
+
+                const shapeEl = createShapeDOM(shape.matrix, shape.color);
+                // トレイ内での見た目調整（小さくする）
+                shapeEl.style.transform = 'scale(0.6)';
+                shapeEl.classList.add('cursor-grab');
+                
+                // タッチ・マウスイベントの追加
+                shapeEl.addEventListener('touchstart', (e) => startDrag(e, i), {passive: false});
+                shapeEl.addEventListener('mousedown', (e) => startDrag(e, i));
+
+                container.appendChild(shapeEl);
+            }
+        }
+
+        // ブロックのDOMを生成するヘルパー
+        function createShapeDOM(matrix, color) {
+            const wrapper = document.createElement('div');
+            // CSSグリッドを使用してブロックの形を作る
+            wrapper.style.display = 'grid';
+            wrapper.style.gridTemplateRows = `repeat(${matrix.length}, 1fr)`;
+            wrapper.style.gridTemplateColumns = `repeat(${matrix[0].length}, 1fr)`;
+            wrapper.style.gap = '2px';
+            wrapper.style.width = 'max-content';
+
+            for (let r = 0; r < matrix.length; r++) {
+                for (let c = 0; c < matrix[r].length; c++) {
+                    const block = document.createElement('div');
+                    if (matrix[r][c]) {
+                        block.className = `w-8 h-8 md:w-10 md:h-10 rounded block-filled ${color}`;
+                    } else {
+                        block.className = `w-8 h-8 md:w-10 md:h-10 opacity-0`; // 透明なスペーサー
+                    }
+                    wrapper.appendChild(block);
+                }
+            }
+            return wrapper;
+        }
+
+        // --- ドラッグ＆ドロップ処理 ---
+
+        function startDrag(e, index) {
+            if (isGameOver) return;
+            e.preventDefault(); // スクロール防止
+
+            draggedShapeIndex = index;
+            const shape = trayShapes[index];
+            const evt = e.touches ? e.touches[0] : e;
+
+            // キャッシュの更新
+            boardRect = boardEl.getBoundingClientRect();
+            cellSize = boardRect.width / BOARD_SIZE;
+
+            // ゴースト要素（指/マウスに追従する要素）の作成
+            dragGhostEl = createShapeDOM(shape.matrix, shape.color);
+            dragGhostEl.className += ' drag-ghost';
+            
+            // ゴーストのサイズをボードのセルサイズに合わせる
+            const blocks = dragGhostEl.children;
+            for(let i=0; i<blocks.length; i++) {
+                blocks[i].style.width = `${cellSize * 0.9}px`;
+                blocks[i].style.height = `${cellSize * 0.9}px`;
+            }
+
+            document.body.appendChild(dragGhostEl);
+
+            // トレイの元の要素を非表示にする
+            document.getElementById(`tray-${index}`).children[0].style.opacity = '0';
+
+            // 指の位置がブロックに隠れないように、指の上方にオフセットをつける
+            // (タッチの場合のみ。マウスは中央あたりでOK)
+            const ghostRect = dragGhostEl.getBoundingClientRect();
+            if (e.touches) {
+                dragOffsetX = ghostRect.width / 2;
+                dragOffsetY = ghostRect.height + 40; // 指より少し上に
+            } else {
+                dragOffsetX = ghostRect.width / 2;
+                dragOffsetY = ghostRect.height / 2;
+            }
+
+            moveGhost(evt.clientX, evt.clientY);
+
+            // グローバルイベントリスナーの追加
+            document.addEventListener('touchmove', onDragMove, {passive: false});
+            document.addEventListener('touchend', onDragEnd);
+            document.addEventListener('mousemove', onDragMove);
+            document.addEventListener('mouseup', onDragEnd);
+        }
+
+        function onDragMove(e) {
+            e.preventDefault();
+            const evt = e.touches ? e.touches[0] : e;
+            moveGhost(evt.clientX, evt.clientY);
+            updatePreview(evt.clientX, evt.clientY);
+        }
+
+        function moveGhost(x, y) {
+            if (!dragGhostEl) return;
+            // オフセットを考慮して位置更新
+            dragGhostEl.style.left = `${x - dragOffsetX}px`;
+            dragGhostEl.style.top = `${y - dragOffsetY}px`;
+        }
+
+        function updatePreview(mouseX, mouseY) {
+            clearPreview();
+            
+            if (!dragGhostEl || draggedShapeIndex === -1) return;
+            
+            const shape = trayShapes[draggedShapeIndex];
+            const ghostRect = dragGhostEl.getBoundingClientRect();
+            
+            // ゴーストの左上の座標をベースに、ボード上のどのセルにいるか計算
+            // ブロックの中央がどのセルにあるかを基準にする
+            const ghostCenterX = ghostRect.left + (cellSize / 2);
+            const ghostCenterY = ghostRect.top + (cellSize / 2);
+
+            // ボード外ならプレビューしない
+            if (ghostCenterX < boardRect.left - cellSize || ghostCenterX > boardRect.right + cellSize ||
+                ghostCenterY < boardRect.top - cellSize || ghostCenterY > boardRect.bottom + cellSize) {
+                previewRow = -1;
+                previewCol = -1;
+                return;
+            }
+
+            // 最も近い行と列を計算
+            const col = Math.floor((ghostCenterX - boardRect.left) / cellSize);
+            const row = Math.floor((ghostCenterY - boardRect.top) / cellSize);
+
+            previewRow = row;
+            previewCol = col;
+            previewValid = canPlaceShape(shape.matrix, row, col);
+
+            // プレビューの描画
+            drawPreview(shape.matrix, row, col, previewValid);
+        }
+
+        function drawPreview(matrix, startRow, startCol, isValid) {
+            const highlightClass = isValid ? 'highlight' : 'highlight-invalid';
+            for (let r = 0; r < matrix.length; r++) {
+                for (let c = 0; c < matrix[r].length; c++) {
+                    if (matrix[r][c]) {
+                        const gr = startRow + r;
+                        const gc = startCol + c;
+                        if (gr >= 0 && gr < BOARD_SIZE && gc >= 0 && gc < BOARD_SIZE) {
+                            // すでにブロックがある場合は赤くする
+                            if (board[gr][gc]) {
+                                cellEls[gr][gc].classList.add('highlight-invalid');
+                            } else {
+                                cellEls[gr][gc].classList.add(highlightClass);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        function clearPreview() {
+            for (let r = 0; r < BOARD_SIZE; r++) {
+                for (let c = 0; c < BOARD_SIZE; c++) {
+                    cellEls[r][c].classList.remove('highlight', 'highlight-invalid');
+                }
+            }
+        }
+
+        function onDragEnd(e) {
+            document.removeEventListener('touchmove', onDragMove);
+            document.removeEventListener('touchend', onDragEnd);
+            document.removeEventListener('mousemove', onDragMove);
+            document.removeEventListener('mouseup', onDragEnd);
+
+            if (!dragGhostEl) return;
+
+            clearPreview();
+            
+            // 配置可能であれば配置する
+            if (previewValid && previewRow !== -1 && previewCol !== -1) {
+                placeShape(trayShapes[draggedShapeIndex], previewRow, previewCol);
+                trayShapes[draggedShapeIndex] = null; // トレイから削除
+                
+                // トレイが空になったら新しく生成
+                if (trayShapes.every(s => s === null)) {
+                    generateNewShapes();
+                } else {
+                    renderTray();
+                    checkGameOver(); // 残りのブロックが置けるかチェック
+                }
+            } else {
+                // 配置失敗、トレイに戻す
+                const originalTrayEl = document.getElementById(`tray-${draggedShapeIndex}`).children[0];
+                if (originalTrayEl) originalTrayEl.style.opacity = '1';
+            }
+
+            // ゴーストの削除
+            dragGhostEl.remove();
+            dragGhostEl = null;
+            draggedShapeIndex = -1;
+            previewRow = -1;
+            previewCol = -1;
+        }
+
+        // --- ゲームロジック ---
+
+        function canPlaceShape(matrix, startRow, startCol) {
+            for (let r = 0; r < matrix.length; r++) {
+                for (let c = 0; c < matrix[r].length; c++) {
+                    if (matrix[r][c]) {
+                        const gr = startRow + r;
+                        const gc = startCol + c;
+                        // 枠外
+                        if (gr < 0 || gr >= BOARD_SIZE || gc < 0 || gc >= BOARD_SIZE) return false;
+                        // すでにブロックがある
+                        if (board[gr][gc] !== null) return false;
+                    }
+                }
+            }
+            return true;
+        }
+
+        function placeShape(shape, startRow, startCol) {
+            let placedBlocks = 0;
+            // 盤面データの更新とUI描画
+            for (let r = 0; r < shape.matrix.length; r++) {
+                for (let c = 0; c < shape.matrix[r].length; c++) {
+                    if (shape.matrix[r][c]) {
+                        const gr = startRow + r;
+                        const gc = startCol + c;
+                        board[gr][gc] = shape.color;
+                        
+                        // UI更新
+                        const cell = cellEls[gr][gc];
+                        cell.className = `grid-cell w-full h-full block-filled ${shape.color}`;
+                        placedBlocks++;
+                    }
+                }
+            }
+
+            // 配置ポイント（1ブロック = 10点）
+            updateScore(placedBlocks * 10);
+
+            // ライン消去判定
+            checkLines();
+        }
+
+        function checkLines() {
+            let rowsToClear = [];
+            let colsToClear = [];
+
+            // 行のチェック
+            for (let r = 0; r < BOARD_SIZE; r++) {
+                let isFull = true;
+                for (let c = 0; c < BOARD_SIZE; c++) {
+                    if (board[r][c] === null) {
+                        isFull = false;
+                        break;
+                    }
+                }
+                if (isFull) rowsToClear.push(r);
+            }
+
+            // 列のチェック
+            for (let c = 0; c < BOARD_SIZE; c++) {
+                let isFull = true;
+                for (let r = 0; r < BOARD_SIZE; r++) {
+                    if (board[r][c] === null) {
+                        isFull = false;
+                        break;
+                    }
+                }
+                if (isFull) colsToClear.push(c);
+            }
+
+            const totalLines = rowsToClear.length + colsToClear.length;
+            
+            if (totalLines > 0) {
+                // 同時消しコンボボーナス
+                const lineScore = totalLines * 100 * totalLines; 
+                updateScore(lineScore);
+                
+                // 消した場所にスコアのポップアップを表示
+                if(rowsToClear.length > 0) showScorePopup(lineScore, rowsToClear[0], 4);
+                else if(colsToClear.length > 0) showScorePopup(lineScore, 4, colsToClear[0]);
+
+                // アニメーションとデータ消去
+                clearLines(rowsToClear, colsToClear);
+            }
+        }
+
+        function clearLines(rows, cols) {
+            // 消去するセルのリストを作成（重複を除くため）
+            let cellsToClear = new Set();
+            
+            rows.forEach(r => {
+                for (let c = 0; c < BOARD_SIZE; c++) cellsToClear.add(`${r},${c}`);
+            });
+            cols.forEach(c => {
+                for (let r = 0; r < BOARD_SIZE; r++) cellsToClear.add(`${r},${c}`);
+            });
+
+            // アニメーションと消去処理
+            cellsToClear.forEach(coord => {
+                const [r, c] = coord.split(',').map(Number);
+                const cell = cellEls[r][c];
+                
+                // アニメーションクラスを追加
+                cell.classList.add('clearing');
+                
+                // データ上は即座に消去
+                board[r][c] = null;
+
+                // アニメーション終了後にスタイルを元に戻す
+                setTimeout(() => {
+                    cell.className = 'grid-cell w-full h-full';
+                }, 300); // CSSのanimation durationと合わせる
+            });
+        }
+
+        function updateScore(points) {
+            score += points;
+            scoreEl.textContent = score;
+        }
+
+        function showScorePopup(points, row, col) {
+            if (!boardRect) boardRect = boardEl.getBoundingClientRect();
+            
+            const popup = document.createElement('div');
+            popup.className = 'score-popup';
+            popup.textContent = `+${points}`;
+            
+            // 位置の計算（グリッド内の相対位置）
+            const top = (row / BOARD_SIZE) * boardRect.height;
+            const left = (col / BOARD_SIZE) * boardRect.width;
+            
+            popup.style.top = `${top}px`;
+            popup.style.left = `${left}px`;
+            
+            popupsContainer.appendChild(popup);
+            
+            // アニメーション終了後に削除
+            setTimeout(() => {
+                popup.remove();
+            }, 800);
+        }
+
+        function checkGameOver() {
+            if (isGameOver) return;
+            
+            // トレイのすべてのブロックが配置可能かチェック
+            let canPlaceAny = false;
+            
+            for (const shape of trayShapes) {
+                if (!shape) continue;
+                
+                // 盤面の全マスに対して配置テスト
+                let shapeCanBePlaced = false;
+                for (let r = 0; r < BOARD_SIZE; r++) {
+                    for (let c = 0; c < BOARD_SIZE; c++) {
+                        if (canPlaceShape(shape.matrix, r, c)) {
+                            shapeCanBePlaced = true;
+                            break; // 1箇所でも置ければOK
+                        }
+                    }
+                    if (shapeCanBePlaced) break;
+                }
+                
+                if (shapeCanBePlaced) {
+                    canPlaceAny = true;
+                    break; // 1つでも置けるブロックがあればゲーム継続
+                }
+            }
+
+            if (!canPlaceAny && trayShapes.some(s => s !== null)) {
+                // ゲームオーバー処理
+                isGameOver = true;
+                finalScoreEl.textContent = score;
+                setTimeout(() => {
+                    gameOverScreen.classList.remove('hidden');
+                }, 500); // 最後の操作が見えるように少し遅延
+            }
+        }
+
+        // --- イベントリスナー ---
+        restartBtn.addEventListener('click', init);
+
+        // リサイズ時のセルサイズ再計算（ブラウザサイズ変更対応）
+        window.addEventListener('resize', () => {
+            if (boardEl) {
+                boardRect = boardEl.getBoundingClientRect();
+                cellSize = boardRect.width / BOARD_SIZE;
+            }
+        });
+
+        // 起動
+        init();
+
+    </script>
+</body>
+</html>
